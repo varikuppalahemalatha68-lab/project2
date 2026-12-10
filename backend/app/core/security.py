@@ -42,9 +42,17 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def create_access_token(user_id: int, role: str, email: str) -> str:
-    """Create a signed JWT token containing user id, role, and expiration."""
-    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    payload = {"sub": str(user_id), "role": role, "email": email, "exp": expire}
+    """Create a signed JWT token containing user id, role, issued-at, and expiration."""
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    payload = {
+        "sub": str(user_id),
+        "role": role,
+        "email": email,
+        "type": "access",
+        "iat": now,
+        "exp": expire,
+    }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
@@ -60,8 +68,10 @@ def get_current_user(
         )
     try:
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("type") != "access":
+            raise ValueError("Invalid token type")
         user_id = int(payload["sub"])
-    except Exception:
+    except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
@@ -84,9 +94,11 @@ def get_optional_user(
         return None
     try:
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("type") != "access":
+            return None
         user_id = int(payload["sub"])
         return db.query(User).filter(User.id == user_id, User.is_active == True).first()
-    except Exception:
+    except (jwt.PyJWTError, KeyError, ValueError):
         return None
 
 

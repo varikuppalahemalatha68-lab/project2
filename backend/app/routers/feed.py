@@ -2,12 +2,13 @@
 
 from difflib import SequenceMatcher
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.core.security import (
     ROLE_AUTHORITY,
     ROLE_RESPONDER,
@@ -20,29 +21,39 @@ router = APIRouter(prefix="/api/v1/feed", tags=["Live Disaster Feed"])
 
 
 class OfficialPostCreate(BaseModel):
-    category: str
-    title: str
-    content: str
-    region: str = "Chennai"
-    zone: str
-    lat: Optional[float] = None
-    lng: Optional[float] = None
+    category: str = Field(..., min_length=2, max_length=60)
+    title: str = Field(..., min_length=3, max_length=200)
+    content: str = Field(..., min_length=5, max_length=3000)
+    region: str = Field(default="Chennai", min_length=2, max_length=120)
+    zone: str = Field(..., min_length=2, max_length=120)
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
 
 
 class CommunityPostCreate(BaseModel):
-    category: str
-    title: str
-    content: str
-    region: str = "Chennai"
-    zone: str
-    lat: Optional[float] = None
-    lng: Optional[float] = None
-    media_url: Optional[str] = None
+    category: str = Field(..., min_length=2, max_length=60)
+    title: str = Field(..., min_length=3, max_length=200)
+    content: str = Field(..., min_length=5, max_length=3000)
+    region: str = Field(default="Chennai", min_length=2, max_length=120)
+    zone: str = Field(..., min_length=2, max_length=120)
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    media_url: Optional[str] = Field(default=None, max_length=300)
+
+    @field_validator("media_url")
+    @classmethod
+    def validate_safe_media_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or value == "":
+            return None
+        cleaned = value.strip()
+        if not (cleaned.startswith("https://") or cleaned.startswith("http://") or cleaned.startswith("/uploads/")):
+            raise ValueError("media_url must use http(s):// or /uploads/ path")
+        return cleaned
 
 
 class ModerationDecision(BaseModel):
     verification_status: str  # verified | disputed | pending
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=500)
 
 
 def analyze_community_submission(db: Session, payload: CommunityPostCreate) -> dict:
@@ -74,22 +85,19 @@ def analyze_community_submission(db: Session, payload: CommunityPostCreate) -> d
             notes.append(f"Possible duplicate of post #{post.id} ({int(similarity * 100)}% match)")
             break
 
-    # Coordinate sanity check (if provided)
     if payload.lat is not None and payload.lng is not None:
         if not (6.0 <= payload.lat <= 38.0 and 68.0 <= payload.lng <= 98.0):
             verification_status = "disputed"
             notes.append("Location coordinates outside expected India service region")
 
-    # Suspicious / rumor keywords check
     suspicious_terms = ["forward to 10", "miracle cure", "dam burst confirmed fake", "send money to personal"]
     if any(term in combined_new for term in suspicious_terms):
         verification_status = "disputed"
         notes.append("Flagged for potentially misleading or spam content")
 
-    # Urgency scoring
-    urgent_terms = ["trapped", "medical", "SOS", "rising fast", "collapsed", "rescue", "oxygen", "child"]
+    urgent_terms = ["trapped", "medical", "sos", "rising fast", "collapsed", "rescue", "oxygen", "child"]
     urgency_score = 2
-    if any(t.lower() in combined_new for t in urgent_terms):
+    if any(t in combined_new for t in urgent_terms):
         urgency_score = 5
         notes.append("High urgency keywords detected — prioritized for human review")
     elif payload.category in ("road_closure", "flood_update"):
@@ -134,6 +142,8 @@ def list_feed_posts(
     channel: Optional[str] = None,
     verification_status: Optional[str] = None,
     zone: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     query = db.query(FeedPost)
@@ -144,7 +154,12 @@ def list_feed_posts(
     if zone:
         query = query.filter(FeedPost.zone.ilike(f"%{zone}%"))
 
-    posts = query.order_by(FeedPost.urgency_score.desc(), FeedPost.created_at.desc()).all()
+    posts = (
+        query.order_by(FeedPost.urgency_score.desc(), FeedPost.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     return [serialize_post(p) for p in posts]
 
 
@@ -157,11 +172,11 @@ def create_official_post(
     badge = current_user.organization or "Verified Authority"
     post = FeedPost(
         channel="official",
-        category=payload.category,
-        title=payload.title,
-        content=payload.content,
-        region=payload.region,
-        zone=payload.zone,
+        category=payload.category.strip(),
+        title=payload.title.strip(),
+        content=payload.content.strip(),
+        region=payload.region.strip(),
+        zone=payload.zone.strip(),
         lat=payload.lat,
         lng=payload.lng,
         author_id=current_user.id,
@@ -183,7 +198,7 @@ def create_official_post(
     return serialize_post(post)
 
 
-@router.post("/community", status_code=201)
+@router.post("/community", status_code=201, dependencies=[Depends(rate_limit("community_post", 15, 60))])
 def create_community_post(
     payload: CommunityPostCreate,
     current_user: User = Depends(get_current_user),
@@ -192,11 +207,11 @@ def create_community_post(
     analysis = analyze_community_submission(db, payload)
     post = FeedPost(
         channel="community",
-        category=payload.category,
-        title=payload.title,
-        content=payload.content,
-        region=payload.region,
-        zone=payload.zone,
+        category=payload.category.strip(),
+        title=payload.title.strip(),
+        content=payload.content.strip(),
+        region=payload.region.strip(),
+        zone=payload.zone.strip(),
         lat=payload.lat,
         lng=payload.lng,
         media_url=payload.media_url,
@@ -231,7 +246,7 @@ def moderate_post(
 
     post.verification_status = payload.verification_status
     if payload.notes:
-        post.ai_moderation_notes = f"{post.ai_moderation_notes or ''} | Moderator ({current_user.name}): {payload.notes}".strip(" |")
+        post.ai_moderation_notes = f"{post.ai_moderation_notes or ''} | Moderator ({current_user.name}): {payload.notes.strip()}".strip(" |")
     db.commit()
     db.refresh(post)
 

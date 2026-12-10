@@ -18,8 +18,11 @@ export default function TopBar({ onOpenMenu, backendStatus }) {
   }
 
   return (
-    <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
-      <div className="border-b border-amber-500/20 bg-amber-500/15 px-4 py-1.5 text-center text-xs font-medium text-amber-300">
+    <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur">
+      <div
+        role="status"
+        className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-1.5 text-center text-xs font-medium text-amber-200"
+      >
         PROTOTYPE MODE — All disaster, weather, road, supply, and vehicle data is{' '}
         <span className="font-bold underline">SIMULATED DEMO DATA</span> (Chennai Flood Scenario).
       </div>
@@ -27,29 +30,31 @@ export default function TopBar({ onOpenMenu, backendStatus }) {
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 lg:px-6">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={onOpenMenu}
-            className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 lg:hidden"
-            aria-label="Open navigation"
+            className="rounded-lg p-2 text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 lg:hidden"
+            aria-label="Open navigation menu"
           >
-            <Menu className="h-5 w-5" />
+            <Menu className="h-5 w-5" aria-hidden="true" />
           </button>
 
-          <div className="flex items-center gap-2 rounded-full bg-slate-800/90 px-3 py-1.5 text-xs text-slate-200 ring-1 ring-slate-700">
-            <MapPin className="h-3.5 w-3.5 text-sky-400" />
+          <div className="flex items-center gap-2 rounded-full bg-slate-800 px-3 py-1.5 text-xs text-slate-100 ring-1 ring-slate-700">
+            <MapPin className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
             <span>Chennai, Tamil Nadu (India Demo)</span>
           </div>
 
           {user && (
             <button
+              type="button"
+              aria-pressed={Boolean(user.location_consent)}
               onClick={() => toggleLocationConsent(!user.location_consent)}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ring-1 transition ${
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ring-1 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
                 user.location_consent
-                  ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/30'
-                  : 'bg-slate-800 text-slate-400 ring-slate-700'
+                  ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-500/40'
+                  : 'bg-slate-800 text-slate-200 ring-slate-700'
               }`}
-              title="Toggle location sharing permission"
             >
-              <LocateFixed className="h-3.5 w-3.5" />
+              <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Location: {user.location_consent ? 'Shared' : 'Private'}</span>
             </button>
           )}
@@ -57,19 +62,24 @@ export default function TopBar({ onOpenMenu, backendStatus }) {
 
         <div className="flex flex-wrap items-center gap-3">
           <div
+            role="status"
             className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ring-1 ${
               backendStatus === 'connected'
-                ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/30'
-                : 'bg-red-500/10 text-red-300 ring-red-500/30'
+                ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-500/40'
+                : 'bg-red-500/15 text-red-200 ring-red-500/40'
             }`}
           >
-            <Server className="h-3.5 w-3.5" />
+            <Server className="h-3.5 w-3.5" aria-hidden="true" />
             <span>API: {backendStatus === 'connected' ? 'Connected' : 'Offline'}</span>
           </div>
 
-          <label className="flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-300 ring-1 ring-slate-700">
-            <UserCheck className="h-3.5 w-3.5 text-sky-400" />
+          <div className="flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-slate-200 ring-1 ring-slate-700">
+            <UserCheck className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+            <label htmlFor="demo-role-select" className="sr-only">
+              Select Demo Role
+            </label>
             <select
+              id="demo-role-select"
               value={user ? user.email : ''}
               onChange={handleRoleSelect}
               className="bg-transparent font-medium text-white focus:outline-none"
@@ -83,15 +93,16 @@ export default function TopBar({ onOpenMenu, backendStatus }) {
                 </option>
               ))}
             </select>
-          </label>
+          </div>
 
           {user && (
             <button
+              type="button"
               onClick={logout}
-              className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
-              title="Sign out"
+              className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              aria-label="Sign out"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Sign Out</span>
             </button>
           )}
@@ -99,7 +110,7 @@ export default function TopBar({ onOpenMenu, backendStatus }) {
       </div>
 
       {authError && (
-        <div className="bg-red-500/15 px-4 py-1 text-center text-xs text-red-300">
+        <div role="alert" className="bg-red-500/20 px-4 py-1 text-center text-xs text-red-200">
           {authError}
         </div>
       )}

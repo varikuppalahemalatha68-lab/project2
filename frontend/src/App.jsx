@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { AuthProvider } from './context/AuthContext'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
 import DashboardOverview from './pages/DashboardOverview'
 import AlertsPage from './pages/AlertsPage'
 import LiveFeedPage from './pages/LiveFeedPage'
-import SafeRoutePage from './pages/SafeRoutePage'
 import AssistancePage from './pages/AssistancePage'
 import SupplyChainPage from './pages/SupplyChainPage'
 import LogisticsPage from './pages/LogisticsPage'
 import AgentsPage from './pages/AgentsPage'
 import { apiRequest } from './services/api'
+
+// Lazy-load Leaflet map page so initial bundle stays fast
+const SafeRoutePage = lazy(() => import('./pages/SafeRoutePage'))
 
 function AppShell() {
   const [activeTab, setActiveTab] = useState('overview')
@@ -33,26 +35,48 @@ function AppShell() {
     fetchSummary()
   }, [fetchSummary])
 
-  const pages = {
-    overview: (
-      <DashboardOverview
-        summary={summary}
-        backendStatus={backendStatus}
-        onSelectTab={setActiveTab}
-        onRefresh={fetchSummary}
-      />
-    ),
-    alerts: <AlertsPage />,
-    feed: <LiveFeedPage />,
-    saferoute: <SafeRoutePage />,
-    assistance: <AssistancePage />,
-    supply: <SupplyChainPage />,
-    logistics: <LogisticsPage />,
-    agents: <AgentsPage />,
+  function renderActivePage() {
+    switch (activeTab) {
+      case 'alerts':
+        return <AlertsPage />
+      case 'feed':
+        return <LiveFeedPage />
+      case 'saferoute':
+        return (
+          <Suspense fallback={<p className="text-sm text-slate-300" role="status">Loading interactive map...</p>}>
+            <SafeRoutePage />
+          </Suspense>
+        )
+      case 'assistance':
+        return <AssistancePage />
+      case 'supply':
+        return <SupplyChainPage />
+      case 'logistics':
+        return <LogisticsPage />
+      case 'agents':
+        return <AgentsPage />
+      case 'overview':
+      default:
+        return (
+          <DashboardOverview
+            summary={summary}
+            backendStatus={backendStatus}
+            onSelectTab={setActiveTab}
+            onRefresh={fetchSummary}
+          />
+        )
+    }
   }
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-sky-400 focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-slate-950"
+      >
+        Skip to main content
+      </a>
+
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -65,8 +89,8 @@ function AppShell() {
           onOpenMenu={() => setSidebarOpen(true)}
           backendStatus={backendStatus}
         />
-        <main className="flex-1 p-4 lg:p-6">
-          {pages[activeTab] || pages.overview}
+        <main id="main-content" tabIndex={-1} className="flex-1 p-4 focus:outline-none lg:p-6">
+          {renderActivePage()}
         </main>
       </div>
     </div>

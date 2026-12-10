@@ -43,3 +43,4 @@ Open: `http://localhost:5173`
 cd backend
 .\.venv\Scripts\pytest.exe -v
 ```
+R

@@ -17,7 +17,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const token = localStorage.getItem('sg_token')
+    const token = typeof window !== 'undefined' && window.localStorage?.getItem ? window.localStorage.getItem('sg_token') : null
     if (!token) {
       setLoading(false)
       return

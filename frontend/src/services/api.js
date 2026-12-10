@@ -1,7 +1,7 @@
 const API_BASE = ''
 
 export async function apiRequest(path, options = {}) {
-  const token = localStorage.getItem('sg_token')
+  const token = typeof window !== 'undefined' && window.localStorage?.getItem ? window.localStorage.getItem('sg_token') : null
   const headers = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),

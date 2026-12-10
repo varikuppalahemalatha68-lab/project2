@@ -2,8 +2,8 @@
 
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
@@ -31,10 +31,10 @@ class OrderProposeRequest(BaseModel):
     supplier_id: int
     inventory_item_id: int
     vehicle_id: Optional[int] = None
-    quantity: int
-    destination_zone: str
-    route_summary: Optional[str] = None
-    eta_minutes: int = 35
+    quantity: int = Field(..., ge=1, le=100000)
+    destination_zone: str = Field(..., min_length=2, max_length=120)
+    route_summary: Optional[str] = Field(default=None, max_length=500)
+    eta_minutes: int = Field(default=35, ge=1, le=1440)
 
 
 class ApprovalDecision(BaseModel):
@@ -67,8 +67,11 @@ def list_vehicles(db: Session = Depends(get_db)):
 
 
 @router.post("/vehicles/simulate-tick")
-def simulate_gps_tick(db: Session = Depends(get_db)):
-    """Move en_route vehicles slightly in the Chennai demo area to simulate live GPS."""
+def simulate_gps_tick(
+    current_user: User = Depends(require_roles([ROLE_DELIVERY, ROLE_RESPONDER, ROLE_AUTHORITY])),
+    db: Session = Depends(get_db),
+):
+    """Move en_route/assigned vehicles slightly in the Chennai demo area to simulate live GPS."""
     vehicles = db.query(Vehicle).filter(Vehicle.status.in_(["en_route", "assigned"])).all()
     moved = 0
     for v in vehicles:
@@ -81,8 +84,18 @@ def simulate_gps_tick(db: Session = Depends(get_db)):
 
 
 @router.get("/orders")
-def list_delivery_orders(db: Session = Depends(get_db)):
-    orders = db.query(DeliveryOrder).order_by(DeliveryOrder.created_at.desc()).all()
+def list_delivery_orders(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    orders = (
+        db.query(DeliveryOrder)
+        .order_by(DeliveryOrder.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     return [
         {
             "id": o.id,
@@ -109,7 +122,6 @@ def propose_delivery_order(
     current_user: User = Depends(require_roles([ROLE_RESPONDER, ROLE_AUTHORITY])),
     db: Session = Depends(get_db),
 ):
-    # Prevent duplicate orders for the same help request
     if payload.help_request_id is not None:
         existing = (
             db.query(DeliveryOrder)
@@ -129,7 +141,6 @@ def propose_delivery_order(
     if not item or (item.quantity_available - item.reserved_quantity) < payload.quantity:
         raise HTTPException(status_code=400, detail="Insufficient unreserved inventory")
 
-    # Reserve stock to avoid conflicting allocations
     item.reserved_quantity += payload.quantity
 
     order = DeliveryOrder(
@@ -138,7 +149,7 @@ def propose_delivery_order(
         inventory_item_id=payload.inventory_item_id,
         vehicle_id=payload.vehicle_id,
         quantity=payload.quantity,
-        destination_zone=payload.destination_zone,
+        destination_zone=payload.destination_zone.strip(),
         route_summary=payload.route_summary or "Pending SafeRoute verification",
         eta_minutes=payload.eta_minutes,
         status="pending_approval",
@@ -148,7 +159,6 @@ def propose_delivery_order(
     db.commit()
     db.refresh(order)
 
-    # Create Human-in-the-Loop approval item
     approval = ApprovalItem(
         action_type="vehicle_dispatch",
         proposed_by_agent="Resource Allocation & Logistics Agents",
@@ -170,10 +180,12 @@ def update_order_status(
     current_user: User = Depends(require_roles([ROLE_DELIVERY, ROLE_RESPONDER, ROLE_AUTHORITY])),
     db: Session = Depends(get_db),
 ):
+    if payload.status not in {"in_transit", "delivered", "delayed"}:
+        raise HTTPException(status_code=400, detail="Invalid delivery status")
     order = db.query(DeliveryOrder).filter(DeliveryOrder.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    if order.status == "pending_approval":
+    if order.status in ("pending_approval", "rejected"):
         raise HTTPException(status_code=400, detail="Order requires human approval before dispatch")
 
     order.status = payload.status
@@ -188,15 +200,25 @@ def update_order_status(
         if hr:
             hr.status = "fulfilled"
     db.commit()
+
+    record_audit_log(
+        db, current_user.id, current_user.role, "DELIVERY_STATUS_UPDATED",
+        "delivery_order", str(order.id), f"Order #{order.id} marked {order.status}",
+    )
     return {"id": order.id, "status": order.status}
 
 
 @router.get("/approvals")
-def list_approvals(status: Optional[str] = None, db: Session = Depends(get_db)):
+def list_approvals(
+    status: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
     q = db.query(ApprovalItem)
     if status:
         q = q.filter(ApprovalItem.status == status)
-    items = q.order_by(ApprovalItem.created_at.desc()).all()
+    items = q.order_by(ApprovalItem.created_at.desc()).offset(offset).limit(limit).all()
     return [
         {
             "id": a.id,
@@ -232,7 +254,6 @@ def decide_approval(
     approval.status = payload.decision
     approval.reviewed_by = current_user.name
 
-    # Apply decision to referenced DeliveryOrder if applicable
     if approval.reference_id and approval.action_type in ("vehicle_dispatch", "supply_order"):
         order = db.query(DeliveryOrder).filter(DeliveryOrder.id == approval.reference_id).first()
         if order:

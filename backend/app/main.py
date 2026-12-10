@@ -2,15 +2,17 @@
 SurakshaGrid Backend - Full Multi-Phase Application
 ---------------------------------------------------
 Registers all routers (Auth/RBAC, Alerts, Feed, SafeRoute, Assistance,
-Supply, Logistics, Multi-Agent Orchestrator) and seeds the Chennai Flood Demo.
+Supply, Logistics, Multi-Agent Orchestrator), security headers, and SQL-optimized summary.
 """
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.config import ALLOWED_ORIGINS
 from app.core.database import Base, SessionLocal, engine, get_db
 from app.models.db_models import (
     Alert,
@@ -45,14 +47,21 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
 
 app.include_router(auth.router)
 app.include_router(alerts.router)
@@ -76,17 +85,23 @@ def health_check():
 
 @app.get("/api/v1/dashboard/summary")
 def get_dashboard_summary(db: Session = Depends(get_db)):
-    active_alerts = db.query(Alert).filter(Alert.status == "active").all()
+    severity_rows = (
+        db.query(Alert.severity, func.count(Alert.id))
+        .filter(Alert.status == "active")
+        .group_by(Alert.severity)
+        .all()
+    )
     counts = {"critical": 0, "warning": 0, "advisory": 0, "informational": 0}
-    for a in active_alerts:
-        key = a.severity.lower()
+    for sev, cnt in severity_rows:
+        key = sev.lower()
         if key in counts:
-            counts[key] += 1
+            counts[key] = cnt
 
-    shortages = sum(
-        1
-        for i in db.query(InventoryItem).all()
-        if (i.quantity_available - i.reserved_quantity) <= i.reorder_threshold
+    shortages = (
+        db.query(func.count(InventoryItem.id))
+        .filter((InventoryItem.quantity_available - InventoryItem.reserved_quantity) <= InventoryItem.reorder_threshold)
+        .scalar()
+        or 0
     )
 
     return {
@@ -96,11 +111,11 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
         "last_updated": datetime.now(timezone.utc).isoformat(),
         "alert_counts": counts,
         "metrics": {
-            "pending_help_requests": db.query(HelpRequest).filter(HelpRequest.status == "pending").count(),
-            "pending_community_moderation": db.query(FeedPost).filter(FeedPost.channel == "community", FeedPost.verification_status == "pending").count(),
-            "pending_approvals": db.query(ApprovalItem).filter(ApprovalItem.status == "pending").count(),
-            "available_vehicles": db.query(Vehicle).filter(Vehicle.status == "available").count(),
-            "active_deliveries": db.query(DeliveryOrder).filter(DeliveryOrder.status == "in_transit").count(),
+            "pending_help_requests": db.query(func.count(HelpRequest.id)).filter(HelpRequest.status == "pending").scalar() or 0,
+            "pending_community_moderation": db.query(func.count(FeedPost.id)).filter(FeedPost.channel == "community", FeedPost.verification_status == "pending").scalar() or 0,
+            "pending_approvals": db.query(func.count(ApprovalItem.id)).filter(ApprovalItem.status == "pending").scalar() or 0,
+            "available_vehicles": db.query(func.count(Vehicle.id)).filter(Vehicle.status == "available").scalar() or 0,
+            "active_deliveries": db.query(func.count(DeliveryOrder.id)).filter(DeliveryOrder.status == "in_transit").scalar() or 0,
             "supply_shortages": shortages,
         },
         "active_modules": [

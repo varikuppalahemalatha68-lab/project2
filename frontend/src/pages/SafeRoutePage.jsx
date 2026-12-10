@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import { MapContainer, TileLayer, Polyline, Marker, Popup } from 'react-leaflet'
 import L from 'leaflet'
-import { Navigation, AlertTriangle } from 'lucide-react'
+import { Navigation, AlertTriangle, Flag } from 'lucide-react'
 import { apiRequest } from '../services/api'
+import { useAuth } from '../context/AuthContext'
 
-// Fix default Leaflet marker icon paths in Vite bundles
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
@@ -19,21 +19,29 @@ const ROAD_COLORS = {
 }
 
 export default function SafeRoutePage() {
+  const { user } = useAuth()
   const [roads, setRoads] = useState([])
   const [facilities, setFacilities] = useState([])
   const [origin, setOrigin] = useState('Guindy Hub')
   const [destination, setDestination] = useState('Velachery Relief Camp')
   const [verifiedOnly, setVerifiedOnly] = useState(false)
   const [routeResult, setRouteResult] = useState(null)
+  const [reportRoadId, setReportRoadId] = useState('')
+  const [reportCondition, setReportCondition] = useState('flooded')
+  const [reportMsg, setReportMsg] = useState('')
 
-  useEffect(() => {
-    Promise.all([
+  async function loadMapData() {
+    const [r, f] = await Promise.all([
       apiRequest('/api/v1/saferoute/roads'),
       apiRequest('/api/v1/saferoute/facilities'),
-    ]).then(([r, f]) => {
-      setRoads(r)
-      setFacilities(f)
-    })
+    ])
+    setRoads(r)
+    setFacilities(f)
+    if (r.length > 0 && !reportRoadId) setReportRoadId(String(r[0].id))
+  }
+
+  useEffect(() => {
+    loadMapData()
   }, [])
 
   async function findRoute(e) {
@@ -44,62 +52,83 @@ export default function SafeRoutePage() {
     setRouteResult(res)
   }
 
+  async function handleRoadReport(e) {
+    e.preventDefault()
+    setReportMsg('')
+    try {
+      const res = await apiRequest('/api/v1/saferoute/report-road', {
+        method: 'POST',
+        body: JSON.stringify({ road_id: Number(reportRoadId), condition: reportCondition }),
+      })
+      setReportMsg(`Updated road status to ${res.safety_status} (Source: ${res.source})`)
+      loadMapData()
+    } catch (err) {
+      setReportMsg(err.message)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div>
-            <h2 className="text-lg font-bold text-white">AI-Powered SafeRoute Map</h2>
-            <p className="text-xs text-slate-400">
-              Green = Confirmed Safe • Red = Hazard Reported • Amber Dashed = Unknown Condition (Never assumed safe)
-            </p>
-          </div>
+        <div className="mb-4">
+          <h2 className="text-lg font-bold text-white">AI-Powered SafeRoute Map</h2>
+          <p className="text-xs text-slate-300">
+            Solid Green = CONFIRMED SAFE • Solid Red = HAZARD REPORTED • Dashed Amber = UNKNOWN CONDITION (Never assumed safe)
+          </p>
         </div>
 
-        <form onSubmit={findRoute} className="mb-4 flex flex-wrap items-center gap-3">
-          <select value={origin} onChange={(e) => setOrigin(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white">
-            <option value="Guindy Hub">Guindy Hub</option>
-            <option value="Saidapet">Saidapet</option>
-            <option value="Adyar Junction">Adyar Junction</option>
-          </select>
-          <span className="text-slate-400">→</span>
-          <select value={destination} onChange={(e) => setDestination(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white">
-            <option value="Velachery Relief Camp">Velachery Relief Camp</option>
-            <option value="Adyar Junction">Adyar Junction</option>
-            <option value="Guindy Hub">Guindy Hub</option>
-          </select>
-          <label className="flex items-center gap-2 text-xs text-slate-300">
+        <form onSubmit={findRoute} className="mb-4 flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="route-origin" className="block text-xs text-slate-300 mb-1">Origin</label>
+            <select id="route-origin" value={origin} onChange={(e) => setOrigin(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white">
+              <option value="Guindy Hub">Guindy Hub</option>
+              <option value="Saidapet">Saidapet</option>
+              <option value="Adyar Junction">Adyar Junction</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="route-destination" className="block text-xs text-slate-300 mb-1">Destination</label>
+            <select id="route-destination" value={destination} onChange={(e) => setDestination(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white">
+              <option value="Velachery Relief Camp">Velachery Relief Camp</option>
+              <option value="Adyar Junction">Adyar Junction</option>
+              <option value="Guindy Hub">Guindy Hub</option>
+            </select>
+          </div>
+          <label className="flex items-center gap-2 pb-2 text-xs text-slate-200">
             <input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} />
             Verified Safe Roads Only
           </label>
-          <button className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400">
-            <Navigation className="h-4 w-4" /> Find SafeRoute
+          <button type="submit" className="inline-flex items-center gap-2 rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+            <Navigation className="h-4 w-4" aria-hidden="true" /> Find SafeRoute
           </button>
         </form>
 
         {routeResult && (
-          <div className={`mb-4 rounded-lg border p-3 text-sm ${
-            routeResult.route_safety === 'CONFIRMED_SAFE'
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-              : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-          }`}>
+          <div
+            role="status"
+            className={`mb-4 rounded-lg border p-3 text-sm ${
+              routeResult.route_safety === 'CONFIRMED_SAFE'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-100'
+                : 'border-amber-500/40 bg-amber-500/15 text-amber-100'
+            }`}
+          >
             <p className="font-semibold">
               Status: {routeResult.route_safety} {routeResult.total_distance_km != null && `(${routeResult.total_distance_km} km)`}
             </p>
             {routeResult.safety_warning && (
               <p className="mt-1 flex items-center gap-1.5 text-xs">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> {routeResult.safety_warning}
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {routeResult.safety_warning}
               </p>
             )}
             {routeResult.segments?.length > 0 && (
-              <p className="mt-1 text-xs opacity-90">
+              <p className="mt-1 text-xs">
                 Path: {routeResult.segments.map((s) => `${s.name} [${s.safety_status}]`).join(' → ')}
               </p>
             )}
           </div>
         )}
 
-        <div className="h-96 overflow-hidden rounded-xl border border-slate-800">
+        <div className="h-96 overflow-hidden rounded-xl border border-slate-800" role="region" aria-label="Interactive disaster and safe route map">
           <MapContainer center={[13.0, 80.23]} zoom={13} className="h-full w-full">
             <TileLayer
               attribution="&copy; OpenStreetMap contributors"
@@ -134,6 +163,42 @@ export default function SafeRoutePage() {
             ))}
           </MapContainer>
         </div>
+
+        {/* Road Condition Reporting Form */}
+        {user && (
+          <form onSubmit={handleRoadReport} className="mt-4 flex flex-wrap items-end gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+            <div>
+              <label htmlFor="report-road-select" className="block text-xs text-slate-300 mb-1">Report Road Condition</label>
+              <select
+                id="report-road-select"
+                value={reportRoadId}
+                onChange={(e) => setReportRoadId(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+              >
+                {roads.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name} ({r.safety_status})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="report-condition-select" className="block text-xs text-slate-300 mb-1">Observed Condition</label>
+              <select
+                id="report-condition-select"
+                value={reportCondition}
+                onChange={(e) => setReportCondition(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+              >
+                <option value="flooded">Flooded</option>
+                <option value="blocked">Blocked</option>
+                <option value="clear">Appears Clear (Needs Verification)</option>
+              </select>
+            </div>
+            <button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300">
+              <Flag className="h-3.5 w-3.5" aria-hidden="true" /> Submit Road Report
+            </button>
+            {reportMsg && <p role="status" className="w-full text-xs text-sky-200">{reportMsg}</p>}
+          </form>
+        )}
       </div>
     </div>
   )

@@ -1,12 +1,13 @@
 """Phase 6: Emergency Assistance & Community Support APIs."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
 from app.core.database import get_db
+from app.core.rate_limit import rate_limit
 from app.core.security import (
     ROLE_AUTHORITY,
     ROLE_RESPONDER,
@@ -25,21 +26,22 @@ VALID_CATEGORIES = {
     "Essential medicines",
     "Other emergency support",
 }
+VALID_STATUSES = {"pending", "assigned", "in_progress", "fulfilled"}
 
 
 class HelpRequestCreate(BaseModel):
     category: str
-    description: str
-    people_count: int = 1
-    zone: str
+    description: str = Field(..., min_length=5, max_length=2000)
+    people_count: int = Field(default=1, ge=1, le=10000)
+    zone: str = Field(..., min_length=2, max_length=120)
     location_consent: bool = False
-    lat: Optional[float] = None
-    lng: Optional[float] = None
+    lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
 
 
 class HelpStatusUpdate(BaseModel):
     status: str  # pending | assigned | in_progress | fulfilled
-    assigned_facility: Optional[str] = None
+    assigned_facility: Optional[str] = Field(default=None, max_length=160)
 
 
 def compute_urgency(category: str, people_count: int, description: str) -> str:
@@ -79,6 +81,8 @@ def list_help_requests(
     status: Optional[str] = None,
     urgency: Optional[str] = None,
     zone: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     q = db.query(HelpRequest)
@@ -89,11 +93,11 @@ def list_help_requests(
     if zone:
         q = q.filter(HelpRequest.zone.ilike(f"%{zone}%"))
 
-    requests = q.order_by(HelpRequest.created_at.desc()).all()
+    requests = q.order_by(HelpRequest.created_at.desc()).offset(offset).limit(limit).all()
     return [serialize_help_request(r) for r in requests]
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(rate_limit("help_request", 15, 60))])
 def submit_help_request(
     payload: HelpRequestCreate,
     current_user: User = Depends(get_current_user),
@@ -104,11 +108,10 @@ def submit_help_request(
 
     urgency = compute_urgency(payload.category, payload.people_count, payload.description)
 
-    # Match nearest/zone relief centre or hospital
     facility_type = "hospital" if "Medical" in payload.category or "medicines" in payload.category else "relief_centre"
     facility = (
         db.query(Facility)
-        .filter(Facility.zone.ilike(f"%{payload.zone}%"), Facility.available_slots > 0)
+        .filter(Facility.zone.ilike(f"%{payload.zone.strip()}%"), Facility.available_slots > 0)
         .first()
         or db.query(Facility).filter(Facility.facility_type == facility_type, Facility.available_slots > 0).first()
     )
@@ -117,9 +120,9 @@ def submit_help_request(
         requester_id=current_user.id,
         requester_name=current_user.name,
         category=payload.category,
-        description=payload.description,
+        description=payload.description.strip(),
         people_count=payload.people_count,
-        zone=payload.zone,
+        zone=payload.zone.strip(),
         location_consent=payload.location_consent,
         lat=payload.lat if payload.location_consent else None,
         lng=payload.lng if payload.location_consent else None,
@@ -141,13 +144,15 @@ def update_help_request(
     current_user: User = Depends(require_roles([ROLE_RESPONDER, ROLE_AUTHORITY])),
     db: Session = Depends(get_db),
 ):
+    if payload.status not in VALID_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid status")
     req = db.query(HelpRequest).filter(HelpRequest.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Help request not found")
 
     req.status = payload.status
     if payload.assigned_facility:
-        req.assigned_facility = payload.assigned_facility
+        req.assigned_facility = payload.assigned_facility.strip()
     db.commit()
 
     record_audit_log(

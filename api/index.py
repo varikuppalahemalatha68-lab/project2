@@ -1,4 +1,4 @@
-"""Vercel Python Serverless Function entrypoint combining all FastAPI routers."""
+"""Serverless entrypoint re-exporting the FastAPI app from backend/app/main.py."""
 
 import os
 import sys
@@ -8,35 +8,4 @@ BACKEND_DIR = os.path.join(ROOT_DIR, "backend")
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from fastapi import FastAPI  # noqa: E402
-from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-
-from app.main import get_dashboard_summary, health_check, lifespan  # noqa: E402
-from app.routers import agents, alerts, assistance, auth, feed, logistics, saferoute, supply  # noqa: E402
-
-app = FastAPI(
-    title="SurakshaGrid API",
-    description="AI-Powered Global Disaster Intelligence, Emergency Response & Supply Chain Coordination Platform",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-app.include_router(auth.router)
-app.include_router(alerts.router)
-app.include_router(feed.router)
-app.include_router(saferoute.router)
-app.include_router(assistance.router)
-app.include_router(supply.router)
-app.include_router(logistics.router)
-app.include_router(agents.router)
-
-app.get("/health")(health_check)
-app.get("/api/v1/dashboard/summary")(get_dashboard_summary)
+from app.main import app  # noqa: E402, F401

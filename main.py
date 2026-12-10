@@ -1,14 +1,17 @@
-"""Root FastAPI entrypoint for cloud platforms (Vercel, Render, Railway, etc.)."""
+"""Combined single-server entrypoint (serves both FastAPI backend and built React frontend)."""
 
 import os
 import sys
 
-BACKEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+BACKEND_DIR = os.path.join(ROOT_DIR, "backend")
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from app.main import get_dashboard_summary, health_check, lifespan  # noqa: E402
 from app.routers import agents, alerts, assistance, auth, feed, logistics, saferoute, supply  # noqa: E402
@@ -39,3 +42,15 @@ app.include_router(agents.router)
 
 app.get("/health")(health_check)
 app.get("/api/v1/dashboard/summary")(get_dashboard_summary)
+
+# Serve built React frontend when running as a combined single server
+DIST_DIR = os.path.join(ROOT_DIR, "frontend", "dist")
+if os.path.isdir(DIST_DIR):
+    assets_dir = os.path.join(DIST_DIR, "assets")
+    if os.path.isdir(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        index_path = os.path.join(DIST_DIR, "index.html")
+        return FileResponse(index_path)

@@ -1,8 +1,0 @@
-[project]
-name = "surakshagrid"
-version = "1.0.0"
-description = "AI-Powered Global Disaster Intelligence, Emergency Response & Supply Chain Coordination Platform"
-requires-python = ">=3.11"
-
-[tool.vercel]
-entrypoint = "main:app"

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { AlertTriangle, Package } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 
 export default function SupplyChainPage() {
   const { user } = useAuth()
@@ -35,7 +35,7 @@ export default function SupplyChainPage() {
     }
   }
 
-  const canManageStock = user && ['supplier', 'emergency_responder', 'verified_authority', 'administrator'].includes(user.role)
+  const canManageStock = hasAnyRole(user, ['supplier', 'emergency_responder', 'verified_authority'])
 
   return (
     <div className="space-y-6">

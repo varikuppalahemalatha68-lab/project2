@@ -82,3 +82,8 @@ export function AuthProvider({ children }) {
 export function useAuth() {
   return useContext(AuthContext)
 }
+
+export function hasAnyRole(user, allowedRoles) {
+  if (!user) return false
+  return user.role === 'administrator' || allowedRoles.includes(user.role)
+}

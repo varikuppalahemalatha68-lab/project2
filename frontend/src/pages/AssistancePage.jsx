@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { LifeBuoy, MapPin } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 
 const CATEGORIES = [
   'Food and drinking water',
@@ -24,14 +24,21 @@ export default function AssistancePage() {
   })
   const [error, setError] = useState('')
 
+  const isResponder = hasAnyRole(user, ['emergency_responder', 'verified_authority'])
+
   async function loadRequests() {
+    if (!user) {
+      setRequests([])
+      return
+    }
     const data = await apiRequest('/api/v1/assistance')
     setRequests(data)
   }
 
   useEffect(() => {
+    setError('')
     loadRequests().catch((e) => setError(e.message))
-  }, [])
+  }, [user])
 
   async function handleSubmit(e) {
     e.preventDefault()
@@ -46,6 +53,19 @@ export default function AssistancePage() {
         }),
       })
       setForm({ category: CATEGORIES[0], description: '', people_count: 1, zone: 'Velachery', location_consent: false })
+      loadRequests()
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function handleStatusUpdate(id, status) {
+    setError('')
+    try {
+      await apiRequest(`/api/v1/assistance/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      })
       loadRequests()
     } catch (err) {
       setError(err.message)
@@ -124,7 +144,9 @@ export default function AssistancePage() {
           </button>
         </form>
       ) : (
-        <p className="text-xs text-slate-300">Sign in using the Role selector above to submit a help request.</p>
+        <div role="status" className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 text-sm text-slate-200">
+          Sign in using <strong>Sign in as Demo Role...</strong> in the top bar to submit an emergency assistance request or track your requests. (Citizen requests are private for your safety.)
+        </div>
       )}
 
       <div className="space-y-3">
@@ -142,10 +164,32 @@ export default function AssistancePage() {
               </div>
             </div>
             <p className="mt-1 text-sm text-slate-200">{r.description}</p>
-            <p className="mt-2 flex items-center gap-2 text-xs text-slate-300">
-              <MapPin className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-              Zone: {r.zone} • Nearest Relief Centre: {r.assigned_facility || 'Evaluating'}
-            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-2 text-xs text-slate-300">
+                <MapPin className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                Zone: {r.zone} • Nearest Relief Centre: {r.assigned_facility || 'Evaluating'}
+              </p>
+              {isResponder && r.status !== 'fulfilled' && (
+                <div className="flex gap-2">
+                  {r.status === 'pending' && (
+                    <button
+                      type="button"
+                      onClick={() => handleStatusUpdate(r.id, 'in_progress')}
+                      className="rounded bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/30"
+                    >
+                      Mark In Progress
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleStatusUpdate(r.id, 'fulfilled')}
+                    className="rounded bg-emerald-500/20 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
+                  >
+                    Mark Fulfilled
+                  </button>
+                </div>
+              )}
+            </div>
           </article>
         ))}
       </div>

@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { MapContainer, TileLayer, Polyline, Marker, Popup } from 'react-leaflet'
 import L from 'leaflet'
-import { Navigation, AlertTriangle, Flag } from 'lucide-react'
+import { Navigation, AlertTriangle, Flag, ShieldCheck } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -28,16 +28,24 @@ export default function SafeRoutePage() {
   const [routeResult, setRouteResult] = useState(null)
   const [reportRoadId, setReportRoadId] = useState('')
   const [reportCondition, setReportCondition] = useState('flooded')
+  const [verifyStatus, setVerifyStatus] = useState('CONFIRMED_SAFE')
   const [reportMsg, setReportMsg] = useState('')
+  const [error, setError] = useState('')
+
+  const canVerifyRoad = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
 
   async function loadMapData() {
-    const [r, f] = await Promise.all([
-      apiRequest('/api/v1/saferoute/roads'),
-      apiRequest('/api/v1/saferoute/facilities'),
-    ])
-    setRoads(r)
-    setFacilities(f)
-    if (r.length > 0 && !reportRoadId) setReportRoadId(String(r[0].id))
+    try {
+      const [r, f] = await Promise.all([
+        apiRequest('/api/v1/saferoute/roads'),
+        apiRequest('/api/v1/saferoute/facilities'),
+      ])
+      setRoads(r)
+      setFacilities(f)
+      if (r.length > 0 && !reportRoadId) setReportRoadId(String(r[0].id))
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   useEffect(() => {
@@ -46,15 +54,21 @@ export default function SafeRoutePage() {
 
   async function findRoute(e) {
     e.preventDefault()
-    const res = await apiRequest(
-      `/api/v1/saferoute/recommend?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&verified_only=${verifiedOnly}`
-    )
-    setRouteResult(res)
+    setError('')
+    try {
+      const res = await apiRequest(
+        `/api/v1/saferoute/recommend?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&verified_only=${verifiedOnly}`
+      )
+      setRouteResult(res)
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   async function handleRoadReport(e) {
     e.preventDefault()
     setReportMsg('')
+    setError('')
     try {
       const res = await apiRequest('/api/v1/saferoute/report-road', {
         method: 'POST',
@@ -63,7 +77,23 @@ export default function SafeRoutePage() {
       setReportMsg(`Updated road status to ${res.safety_status} (Source: ${res.source})`)
       loadMapData()
     } catch (err) {
-      setReportMsg(err.message)
+      setError(err.message)
+    }
+  }
+
+  async function handleVerifyRoad(e) {
+    e.preventDefault()
+    setReportMsg('')
+    setError('')
+    try {
+      const res = await apiRequest(`/api/v1/saferoute/roads/${Number(reportRoadId)}/verify`, {
+        method: 'PATCH',
+        body: JSON.stringify({ safety_status: verifyStatus }),
+      })
+      setReportMsg(`Authority verified road #${res.id} as ${res.safety_status}`)
+      loadMapData()
+    } catch (err) {
+      setError(err.message)
     }
   }
 
@@ -76,6 +106,8 @@ export default function SafeRoutePage() {
             Solid Green = CONFIRMED SAFE • Solid Red = HAZARD REPORTED • Dashed Amber = UNKNOWN CONDITION (Never assumed safe)
           </p>
         </div>
+
+        {error && <p role="alert" className="mb-3 text-sm text-red-300">{error}</p>}
 
         <form onSubmit={findRoute} className="mb-4 flex flex-wrap items-end gap-3">
           <div>
@@ -164,41 +196,63 @@ export default function SafeRoutePage() {
           </MapContainer>
         </div>
 
-        {/* Road Condition Reporting Form */}
         {user && (
-          <form onSubmit={handleRoadReport} className="mt-4 flex flex-wrap items-end gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <div>
-              <label htmlFor="report-road-select" className="block text-xs text-slate-300 mb-1">Report Road Condition</label>
-              <select
-                id="report-road-select"
-                value={reportRoadId}
-                onChange={(e) => setReportRoadId(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-              >
-                {roads.map((r) => (
-                  <option key={r.id} value={r.id}>{r.name} ({r.safety_status})</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="report-condition-select" className="block text-xs text-slate-300 mb-1">Observed Condition</label>
-              <select
-                id="report-condition-select"
-                value={reportCondition}
-                onChange={(e) => setReportCondition(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
-              >
-                <option value="flooded">Flooded</option>
-                <option value="blocked">Blocked</option>
-                <option value="clear">Appears Clear (Needs Verification)</option>
-              </select>
-            </div>
-            <button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300">
-              <Flag className="h-3.5 w-3.5" aria-hidden="true" /> Submit Road Report
-            </button>
-            {reportMsg && <p role="status" className="w-full text-xs text-sky-200">{reportMsg}</p>}
-          </form>
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <form onSubmit={handleRoadReport} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+              <div>
+                <label htmlFor="report-road-select" className="block text-xs text-slate-300 mb-1">Report Road Condition</label>
+                <select
+                  id="report-road-select"
+                  value={reportRoadId}
+                  onChange={(e) => setReportRoadId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                >
+                  {roads.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name} ({r.safety_status})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="report-condition-select" className="block text-xs text-slate-300 mb-1">Observed Condition</label>
+                <select
+                  id="report-condition-select"
+                  value={reportCondition}
+                  onChange={(e) => setReportCondition(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                >
+                  <option value="flooded">Flooded</option>
+                  <option value="blocked">Blocked</option>
+                  <option value="clear">Appears Clear (Needs Verification)</option>
+                </select>
+              </div>
+              <button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300">
+                <Flag className="h-3.5 w-3.5" aria-hidden="true" /> Submit Road Report
+              </button>
+            </form>
+
+            {canVerifyRoad && (
+              <form onSubmit={handleVerifyRoad} className="flex flex-wrap items-end gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3">
+                <div>
+                  <label htmlFor="verify-status-select" className="block text-xs text-slate-300 mb-1">Authority Verification Status</label>
+                  <select
+                    id="verify-status-select"
+                    value={verifyStatus}
+                    onChange={(e) => setVerifyStatus(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                  >
+                    <option value="CONFIRMED_SAFE">CONFIRMED_SAFE</option>
+                    <option value="HAZARD_REPORTED">HAZARD_REPORTED</option>
+                    <option value="UNKNOWN">UNKNOWN</option>
+                  </select>
+                </div>
+                <button type="submit" className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> Verify Selected Road
+                </button>
+              </form>
+            )}
+          </div>
         )}
+        {reportMsg && <p role="status" className="mt-2 text-xs text-sky-200">{reportMsg}</p>}
       </div>
     </div>
   )

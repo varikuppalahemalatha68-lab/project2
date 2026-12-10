@@ -12,7 +12,7 @@ import {
   Play,
 } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 import { SeverityBadge } from '../components/Badges'
 
 export default function DashboardOverview({ summary, backendStatus, onSelectTab, onRefresh }) {
@@ -25,7 +25,7 @@ export default function DashboardOverview({ summary, backendStatus, onSelectTab,
 
   const counts = summary?.alert_counts || { critical: 0, warning: 0, advisory: 0, informational: 0 }
   const metrics = summary?.metrics || {}
-  const canRunAgent = user && ['verified_authority', 'emergency_responder', 'administrator'].includes(user.role)
+  const canRunAgent = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
 
   useEffect(() => {
     if (backendStatus !== 'connected') return

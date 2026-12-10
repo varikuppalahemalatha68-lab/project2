@@ -1,9 +1,17 @@
 const API_BASE = ''
 
+function getStoredToken() {
+  if (typeof window !== 'undefined' && window.localStorage?.getItem) {
+    return window.localStorage.getItem('sg_token')
+  }
+  return null
+}
+
 export async function apiRequest(path, options = {}) {
-  const token = typeof window !== 'undefined' && window.localStorage?.getItem ? window.localStorage.getItem('sg_token') : null
+  const token = getStoredToken()
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   }

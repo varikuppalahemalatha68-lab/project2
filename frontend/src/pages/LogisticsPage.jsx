@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Truck, CheckCircle2, XCircle, RefreshCw } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 
 export default function LogisticsPage() {
   const { user } = useAuth()
@@ -11,26 +11,34 @@ export default function LogisticsPage() {
   const [auditLogs, setAuditLogs] = useState([])
   const [error, setError] = useState('')
 
-  const canApprove = user && ['verified_authority', 'emergency_responder', 'administrator'].includes(user.role)
-  const canUpdateDelivery = user && ['delivery_team', 'emergency_responder', 'verified_authority', 'administrator'].includes(user.role)
-  const canViewAudit = user && ['administrator', 'verified_authority'].includes(user.role)
+  const canApprove = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
+  const canViewFleet = hasAnyRole(user, ['delivery_team', 'emergency_responder', 'verified_authority', 'supplier'])
+  const canUpdateDelivery = hasAnyRole(user, ['delivery_team', 'emergency_responder', 'verified_authority'])
+  const canViewAudit = hasAnyRole(user, ['verified_authority'])
 
   async function loadAll() {
-    const [v, o, a] = await Promise.all([
+    if (!canViewFleet) {
+      setVehicles([])
+      setOrders([])
+      setApprovals([])
+      setAuditLogs([])
+      return
+    }
+    const calls = [
       apiRequest('/api/v1/logistics/vehicles'),
       apiRequest('/api/v1/logistics/orders'),
-      apiRequest('/api/v1/logistics/approvals'),
-    ])
+      canApprove ? apiRequest('/api/v1/logistics/approvals') : Promise.resolve([]),
+      canViewAudit ? apiRequest('/api/v1/auth/audit-logs?limit=15') : Promise.resolve([]),
+    ]
+    const [v, o, a, logs] = await Promise.all(calls)
     setVehicles(v)
     setOrders(o)
     setApprovals(a)
-    if (canViewAudit) {
-      const logs = await apiRequest('/api/v1/auth/audit-logs?limit=15')
-      setAuditLogs(logs)
-    }
+    setAuditLogs(logs)
   }
 
   useEffect(() => {
+    setError('')
     loadAll().catch((e) => setError(e.message))
   }, [user])
 
@@ -70,29 +78,37 @@ export default function LogisticsPage() {
     }
   }
 
+  if (!canViewFleet) {
+    return (
+      <div role="status" className="rounded-xl border border-slate-800 bg-slate-900/70 p-6 text-sm text-slate-200">
+        <h2 className="text-lg font-bold text-white mb-2">Vehicles &amp; Dispatch Approvals</h2>
+        Sign in as <strong>Delivery Team</strong>, <strong>Supplier</strong>, <strong>Emergency Response Team</strong>, <strong>Verified Government Authority</strong>, or <strong>Administrator</strong> to access fleet tracking, delivery orders, and the Human-in-the-Loop approval queue.
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
 
-      {/* Human-in-the-Loop Approval Queue */}
-      <section aria-labelledby="hitl-heading" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-5">
-        <h2 id="hitl-heading" className="text-base font-bold text-white">Human-in-the-Loop Approval Queue</h2>
-        <p className="text-xs text-slate-300 mb-3">
-          AI-proposed vehicle dispatches and supply orders require authorized human approval before execution.
-        </p>
+      {canApprove && (
+        <section aria-labelledby="hitl-heading" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-5">
+          <h2 id="hitl-heading" className="text-base font-bold text-white">Human-in-the-Loop Approval Queue</h2>
+          <p className="text-xs text-slate-300 mb-3">
+            AI-proposed vehicle dispatches and supply orders require authorized human approval before execution.
+          </p>
 
-        {approvals.length === 0 ? (
-          <p className="text-xs text-slate-300">No approval items yet. Run the Multi-Agent Cycle to generate proposals.</p>
-        ) : (
-          <div className="space-y-2.5">
-            {approvals.map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/90 p-3.5">
-                <div>
-                  <p className="text-sm font-semibold text-white">{a.title}</p>
-                  <p className="text-xs text-slate-300">{a.proposed_by_agent} • {a.details}</p>
-                </div>
-                {a.status === 'pending' ? (
-                  canApprove ? (
+          {approvals.length === 0 ? (
+            <p className="text-xs text-slate-300">No approval items yet. Run the Multi-Agent Cycle to generate proposals.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {approvals.map((a) => (
+                <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/90 p-3.5">
+                  <div>
+                    <p className="text-sm font-semibold text-white">{a.title}</p>
+                    <p className="text-xs text-slate-300">{a.proposed_by_agent} • {a.details}</p>
+                  </div>
+                  {a.status === 'pending' ? (
                     <div className="flex gap-2">
                       <button
                         type="button"
@@ -110,20 +126,17 @@ export default function LogisticsPage() {
                       </button>
                     </div>
                   ) : (
-                    <span className="text-xs text-amber-200">Pending Authority/Responder Sign-in</span>
-                  )
-                ) : (
-                  <span className="rounded bg-slate-800 px-2.5 py-1 text-xs font-semibold uppercase text-slate-200">
-                    {a.status} {a.reviewed_by ? `by ${a.reviewed_by}` : ''}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+                    <span className="rounded bg-slate-800 px-2.5 py-1 text-xs font-semibold uppercase text-slate-200">
+                      {a.status} {a.reviewed_by ? `by ${a.reviewed_by}` : ''}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
-      {/* Fleet Tracking */}
       <section aria-labelledby="fleet-heading" className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -157,7 +170,6 @@ export default function LogisticsPage() {
         </div>
       </section>
 
-      {/* Delivery Orders */}
       <section aria-labelledby="orders-heading" className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
         <h3 id="orders-heading" className="mb-3 text-base font-bold text-white">Delivery Orders</h3>
         {orders.length === 0 ? (
@@ -199,7 +211,6 @@ export default function LogisticsPage() {
         )}
       </section>
 
-      {/* Audit Logs for Admin / Authority */}
       {canViewAudit && auditLogs.length > 0 && (
         <section aria-labelledby="audit-heading" className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
           <h3 id="audit-heading" className="mb-3 text-base font-bold text-white">Decision Audit Log</h3>
@@ -207,7 +218,7 @@ export default function LogisticsPage() {
             {auditLogs.map((log) => (
               <div key={log.id} className="flex flex-wrap justify-between gap-2 border-b border-slate-800/80 py-1.5">
                 <span><strong className="text-white">{log.action}</strong> ({log.actor_role}) — {log.details}</span>
-                <span className="text-slate-400">{log.created_at}</span>
+                <span className="text-slate-300">{log.created_at}</span>
               </div>
             ))}
           </div>

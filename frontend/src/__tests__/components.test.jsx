@@ -3,11 +3,18 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { describe, it, expect, vi } from 'vitest'
 import { SeverityBadge, VerificationBadge } from '../components/Badges'
+import ErrorBoundary from '../components/ErrorBoundary'
 import Sidebar from '../components/Sidebar'
 import TopBar from '../components/TopBar'
-import { AuthProvider } from '../context/AuthContext'
+import AssistancePage from '../pages/AssistancePage'
+import LogisticsPage from '../pages/LogisticsPage'
+import { AuthProvider, hasAnyRole } from '../context/AuthContext'
 
-describe('Accessible UI Components', () => {
+function BrokenChild() {
+  throw new Error('Simulated crash')
+}
+
+describe('Accessible UI Components & Contracts', () => {
   it('SeverityBadge communicates severity with text labels, not color alone', () => {
     render(
       <div>
@@ -58,5 +65,35 @@ describe('Accessible UI Components', () => {
     expect(screen.getByText(/SIMULATED DEMO DATA/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/Select Demo Role/i)).toBeInTheDocument()
     expect(screen.getByText(/API: Connected/i)).toBeInTheDocument()
+  })
+
+  it('AssistancePage and LogisticsPage show accessible role prompts when unauthenticated', () => {
+    render(
+      <AuthProvider>
+        <AssistancePage />
+        <LogisticsPage />
+      </AuthProvider>
+    )
+    expect(screen.getByText(/Citizen requests are private for your safety/i)).toBeInTheDocument()
+    expect(screen.getByText(/access fleet tracking, delivery orders, and the Human-in-the-Loop/i)).toBeInTheDocument()
+  })
+
+  it('ErrorBoundary catches crashes and renders accessible recovery alert', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(
+      <ErrorBoundary>
+        <BrokenChild />
+      </ErrorBoundary>
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Simulated crash')
+    expect(screen.getByRole('button', { name: /Recover View/i })).toBeInTheDocument()
+    spy.mockRestore()
+  })
+
+  it('hasAnyRole enforces role checks and administrator wildcard', () => {
+    expect(hasAnyRole(null, ['supplier'])).toBe(false)
+    expect(hasAnyRole({ role: 'general_public' }, ['supplier'])).toBe(false)
+    expect(hasAnyRole({ role: 'supplier' }, ['supplier'])).toBe(true)
+    expect(hasAnyRole({ role: 'administrator' }, ['supplier'])).toBe(true)
   })
 })

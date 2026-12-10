@@ -1,9 +1,9 @@
 """Phase 7: AI-Powered Emergency Supply Chain & Inventory Management."""
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
@@ -15,16 +15,16 @@ router = APIRouter(prefix="/api/v1/supply", tags=["Supply Chain & Inventory"])
 
 
 class InventoryUpdate(BaseModel):
-    quantity_available: int
+    quantity_available: int = Field(..., ge=0, le=1_000_000)
 
 
 class InventoryCreate(BaseModel):
-    supplier_id: int
-    item_name: str
-    category: str
-    quantity_available: int
-    unit: str = "units"
-    reorder_threshold: int = 50
+    supplier_id: int = Field(..., ge=1)
+    item_name: str = Field(..., min_length=2, max_length=120)
+    category: Literal["food", "water", "medicine", "clothing", "emergency_kit"]
+    quantity_available: int = Field(..., ge=0, le=1_000_000)
+    unit: str = Field(default="units", min_length=1, max_length=40)
+    reorder_threshold: int = Field(default=50, ge=0, le=100_000)
 
 
 @router.get("/suppliers")
@@ -90,15 +90,20 @@ def add_inventory_item(
 
     item = InventoryItem(
         supplier_id=payload.supplier_id,
-        item_name=payload.item_name,
+        item_name=payload.item_name.strip(),
         category=payload.category,
         quantity_available=payload.quantity_available,
-        unit=payload.unit,
+        unit=payload.unit.strip(),
         reorder_threshold=payload.reorder_threshold,
     )
     db.add(item)
     db.commit()
     db.refresh(item)
+    record_audit_log(
+        db, current_user.id, current_user.role, "INVENTORY_CREATED",
+        "inventory_item", str(item.id),
+        f"Added {item.item_name} ({item.quantity_available} {item.unit})",
+    )
     return {"id": item.id, "item_name": item.item_name, "quantity_available": item.quantity_available}
 
 

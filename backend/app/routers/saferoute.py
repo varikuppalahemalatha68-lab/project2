@@ -2,9 +2,9 @@
 
 from datetime import datetime, timezone
 import heapq
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
@@ -21,14 +21,14 @@ router = APIRouter(prefix="/api/v1/saferoute", tags=["SafeRoute Navigation"])
 
 
 class RoadReportRequest(BaseModel):
-    road_id: int
-    condition: str  # flooded | blocked | clear
-    reason: Optional[str] = None
+    road_id: int = Field(..., ge=1)
+    condition: Literal["flooded", "blocked", "clear"]
+    reason: Optional[str] = Field(default=None, max_length=200)
 
 
 class RoadVerifyRequest(BaseModel):
-    safety_status: str  # CONFIRMED_SAFE | HAZARD_REPORTED | UNKNOWN
-    hazard_reason: Optional[str] = None
+    safety_status: Literal["CONFIRMED_SAFE", "HAZARD_REPORTED", "UNKNOWN"]
+    hazard_reason: Optional[str] = Field(default=None, max_length=200)
 
 
 def compute_safe_route(
@@ -202,6 +202,11 @@ def report_road_condition(
     road.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(road)
+    record_audit_log(
+        db, current_user.id, current_user.role, "ROAD_CONDITION_REPORTED",
+        "road_segment", str(road.id),
+        f"Reported {payload.condition} on {road.name} (status={road.safety_status})",
+    )
     return {"id": road.id, "safety_status": road.safety_status, "source": road.source}
 
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Bot, Play, CheckCircle2 } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 
 export default function AgentsPage() {
   const { user } = useAuth()
@@ -9,7 +9,7 @@ export default function AgentsPage() {
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
 
-  const canRun = user && ['verified_authority', 'emergency_responder', 'administrator'].includes(user.role)
+  const canRun = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
 
   async function loadLogs() {
     const data = await apiRequest('/api/v1/agents/logs')

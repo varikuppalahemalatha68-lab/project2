@@ -1,14 +1,15 @@
 import React, { useEffect, useState } from 'react'
 import { BadgeCheck, AlertCircle } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 import { VerificationBadge } from '../components/Badges'
 
 export default function LiveFeedPage() {
   const { user } = useAuth()
   const [channel, setChannel] = useState('official')
   const [posts, setPosts] = useState([])
-  const [form, setForm] = useState({ category: 'flood_update', title: '', content: '', zone: 'Velachery' })
+  const [form, setForm] = useState({ category: 'flood_update', title: '', content: '', zone: 'Velachery', media_url: '' })
+  const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
 
   async function loadPosts() {
@@ -20,13 +21,30 @@ export default function LiveFeedPage() {
     loadPosts().catch((e) => setError(e.message))
   }, [channel])
 
+  async function handleFileUpload(e) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploading(true)
+    setError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await apiRequest('/api/v1/feed/upload', { method: 'POST', body: fd })
+      setForm((prev) => ({ ...prev, media_url: res.media_url }))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setUploading(false)
+    }
+  }
+
   async function handleSubmit(e) {
     e.preventDefault()
     setError('')
     try {
       const endpoint = channel === 'official' ? '/api/v1/feed/official' : '/api/v1/feed/community'
       await apiRequest(endpoint, { method: 'POST', body: JSON.stringify(form) })
-      setForm({ category: 'flood_update', title: '', content: '', zone: 'Velachery' })
+      setForm({ category: 'flood_update', title: '', content: '', zone: 'Velachery', media_url: '' })
       loadPosts()
     } catch (err) {
       setError(err.message)
@@ -45,7 +63,7 @@ export default function LiveFeedPage() {
     }
   }
 
-  const isModerator = user && ['verified_authority', 'emergency_responder', 'administrator'].includes(user.role)
+  const isModerator = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
 
   return (
     <div className="space-y-6">
@@ -142,7 +160,23 @@ export default function LiveFeedPage() {
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
             />
           </div>
-          <button type="submit" className="rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+          {channel === 'community' && (
+            <div>
+              <label htmlFor="community-media-upload" className="block text-xs text-slate-300 mb-1">
+                Attach Photo or Video (JPEG, PNG, WEBP, MP4 — validated on server)
+              </label>
+              <input
+                id="community-media-upload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,video/mp4"
+                onChange={handleFileUpload}
+                className="block w-full text-xs text-slate-300 file:mr-3 file:rounded file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-sky-200 hover:file:bg-slate-700"
+              />
+              {uploading && <p className="mt-1 text-xs text-sky-200" role="status">Uploading &amp; validating media...</p>}
+              {form.media_url && <p className="mt-1 text-xs text-emerald-200" role="status">Attached: {form.media_url}</p>}
+            </div>
+          )}
+          <button type="submit" disabled={uploading} className="rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50">
             Submit Update
           </button>
         </form>

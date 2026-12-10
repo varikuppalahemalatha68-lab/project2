@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { AuthProvider } from './context/AuthContext'
+import ErrorBoundary from './components/ErrorBoundary'
 import Sidebar from './components/Sidebar'
 import TopBar from './components/TopBar'
 import DashboardOverview from './pages/DashboardOverview'
@@ -90,7 +91,9 @@ function AppShell() {
           backendStatus={backendStatus}
         />
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 focus:outline-none lg:p-6">
-          {renderActivePage()}
+          <ErrorBoundary key={activeTab}>
+            {renderActivePage()}
+          </ErrorBoundary>
         </main>
       </div>
     </div>

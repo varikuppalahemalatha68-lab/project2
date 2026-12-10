@@ -34,16 +34,23 @@ from app.routers.alerts import (  # noqa: E402
     list_alerts,
     update_alert_status,
 )
-from app.routers.assistance import HelpRequestCreate, submit_help_request  # noqa: E402
+from app.routers.assistance import HelpRequestCreate, HelpStatusUpdate, submit_help_request, update_help_request  # noqa: E402
 from app.routers.auth import (  # noqa: E402
     ConsentUpdate,
     RegisterRequest,
     RoleUpdateRequest,
     admin_update_user_role,
+    list_audit_logs,
     register,
     update_location_consent,
 )
-from app.routers.feed import CommunityPostCreate, create_community_post, list_feed_posts  # noqa: E402
+from app.routers.feed import (  # noqa: E402
+    CommunityPostCreate,
+    ModerationDecision,
+    create_community_post,
+    list_feed_posts,
+    moderate_post,
+)
 from app.routers.logistics import (  # noqa: E402
     ApprovalDecision,
     DeliveryStatusUpdate,
@@ -54,8 +61,14 @@ from app.routers.logistics import (  # noqa: E402
     simulate_gps_tick,
     update_order_status,
 )
-from app.routers.saferoute import RoadReportRequest, recommend_route, report_road_condition  # noqa: E402
-from app.routers.supply import InventoryUpdate, update_inventory_stock  # noqa: E402
+from app.routers.saferoute import (  # noqa: E402
+    RoadReportRequest,
+    RoadVerifyRequest,
+    recommend_route,
+    report_road_condition,
+    verify_road_status,
+)
+from app.routers.supply import InventoryCreate, InventoryUpdate, add_inventory_item, list_inventory, update_inventory_stock  # noqa: E402
 from app.seed_demo import seed_chennai_demo  # noqa: E402
 
 
@@ -280,3 +293,93 @@ def test_rate_limiter_blocks_burst():
     with pytest.raises(HTTPException) as exc:
         limiter(fake_req)
     assert exc.value.status_code == 429
+
+
+def test_authority_road_verification_and_moderation(db):
+    authority = db.query(User).filter(User.email == "authority@demo.in").first()
+    citizen = db.query(User).filter(User.email == "citizen@demo.in").first()
+
+    # Fake news rumor flagged automatically
+    rumor = create_community_post(
+        CommunityPostCreate(
+            category="flood_update",
+            title="Forward to 10 groups",
+            content="Please forward to 10 groups immediately",
+            zone="Adyar",
+        ),
+        current_user=citizen,
+        db=db,
+    )
+    assert rumor["verification_status"] == "disputed"
+
+    # Authority verifies legitimate community post
+    legit = create_community_post(
+        CommunityPostCreate(
+            category="flood_update",
+            title="Adyar bridge clear",
+            content="Water receded at Adyar bridge",
+            zone="Adyar",
+        ),
+        current_user=citizen,
+        db=db,
+    )
+    moderated = moderate_post(
+        legit["id"],
+        ModerationDecision(verification_status="verified", notes="Confirmed by patrol"),
+        current_user=authority,
+        db=db,
+    )
+    assert moderated["verification_status"] == "verified"
+
+    # Authority verifies UNKNOWN road as CONFIRMED_SAFE
+    unknown_road = db.query(RoadSegment).filter(RoadSegment.safety_status == "UNKNOWN").first()
+    verified_road = verify_road_status(
+        unknown_road.id,
+        RoadVerifyRequest(safety_status="CONFIRMED_SAFE"),
+        current_user=authority,
+        db=db,
+    )
+    assert verified_road["safety_status"] == "CONFIRMED_SAFE"
+
+
+def test_assistance_responder_flow_and_supply_shortages(db):
+    responder = db.query(User).filter(User.email == "responder@demo.in").first()
+    supplier_user = db.query(User).filter(User.email == "supplier@demo.in").first()
+    authority = db.query(User).filter(User.email == "authority@demo.in").first()
+    citizen = db.query(User).filter(User.email == "citizen@demo.in").first()
+
+    hr = submit_help_request(
+        HelpRequestCreate(category="Rescue assistance", description="Family stranded on roof", people_count=4, zone="Velachery"),
+        current_user=citizen,
+        db=db,
+    )
+    assert hr["urgency"] == "critical"
+
+    updated_hr = update_help_request(
+        hr["id"],
+        HelpStatusUpdate(status="in_progress"),
+        current_user=responder,
+        db=db,
+    )
+    assert updated_hr["status"] == "in_progress"
+
+    supplier = db.query(Supplier).first()
+    added = add_inventory_item(
+        InventoryCreate(
+            supplier_id=supplier.id,
+            item_name="Solar Emergency Lanterns",
+            category="emergency_kit",
+            quantity_available=10,
+            unit="units",
+            reorder_threshold=25,
+        ),
+        current_user=supplier_user,
+        db=db,
+    )
+    assert added["quantity_available"] == 10
+
+    shortages = list_inventory(shortage_only=True, db=db)
+    assert any(i["item_name"] == "Solar Emergency Lanterns" for i in shortages)
+
+    logs = list_audit_logs(limit=10, offset=0, current_user=authority, db=db)
+    assert len(logs) >= 1

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { CloudRain, Wind, Waves, Plus } from 'lucide-react'
 import { apiRequest } from '../services/api'
-import { useAuth } from '../context/AuthContext'
+import { hasAnyRole, useAuth } from '../context/AuthContext'
 import { SeverityBadge } from '../components/Badges'
 
 export default function AlertsPage() {
@@ -37,7 +37,7 @@ export default function AlertsPage() {
     }
   }
 
-  const canPublish = user && ['verified_authority', 'emergency_responder', 'administrator'].includes(user.role)
+  const canPublish = hasAnyRole(user, ['verified_authority', 'emergency_responder'])
 
   return (
     <div className="space-y-6">

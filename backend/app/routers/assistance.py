@@ -9,6 +9,7 @@ from app.core.audit import record_audit_log
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit
 from app.core.security import (
+    ROLE_ADMIN,
     ROLE_AUTHORITY,
     ROLE_RESPONDER,
     get_current_user,
@@ -83,9 +84,12 @@ def list_help_requests(
     zone: Optional[str] = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     q = db.query(HelpRequest)
+    if current_user.role not in {ROLE_RESPONDER, ROLE_AUTHORITY, ROLE_ADMIN}:
+        q = q.filter(HelpRequest.requester_id == current_user.id)
     if status:
         q = q.filter(HelpRequest.status == status)
     if urgency:

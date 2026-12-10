@@ -236,3 +236,20 @@ class AgentRunLog(Base):
     status = Column(String(30), nullable=False)
     summary = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String(64), unique=True, index=True, nullable=False)
+    revoked_at = Column(DateTime(timezone=True), default=utc_now)
+
+
+class FailedLoginAttempt(Base):
+    __tablename__ = "failed_login_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(180), unique=True, index=True, nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime(timezone=True), nullable=True)

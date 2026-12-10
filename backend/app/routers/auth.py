@@ -1,11 +1,17 @@
-"""Authentication, registration, location consent, admin user management, and audit log endpoints."""
+"""Authentication, registration, brute-force protection, secure logout, location consent, and admin tools."""
 
+from datetime import datetime, timedelta, timezone
+import os
+import sqlite3
 from typing import Optional
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit_log
+from app.core.config import ALGORITHM, DATABASE_URL, SECRET_KEY
 from app.core.database import get_db
 from app.core.rate_limit import rate_limit
 from app.core.security import (
@@ -17,11 +23,16 @@ from app.core.security import (
     get_current_user,
     hash_password,
     require_roles,
+    security_scheme,
+    validate_password_strength,
     verify_password,
 )
-from app.models.db_models import AuditLog, User
+from app.models.db_models import AuditLog, FailedLoginAttempt, RevokedToken, User
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication & RBAC"])
+
+MAX_FAILED_LOGINS = 5
+LOCKOUT_MINUTES = 5
 
 
 class RegisterRequest(BaseModel):
@@ -67,7 +78,8 @@ def serialize_user(user: User) -> dict:
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit("auth_register", 10, 60))])
 def register(payload: RegisterRequest, db: Session = Depends(get_db)):
-    """Self-registration always creates a general_public account; elevated roles require admin approval."""
+    """Self-registration always creates a general_public account with strong password validation."""
+    validate_password_strength(payload.password)
     normalized_email = payload.email.strip().lower()
     if "@" not in normalized_email or "." not in normalized_email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Valid email address required")
@@ -100,12 +112,62 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 @router.post("/login", dependencies=[Depends(rate_limit("auth_login", 20, 60))])
 def login(payload: LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == payload.email.strip().lower()).first()
+    email = payload.email.strip().lower()
+    now = datetime.now(timezone.utc)
+
+    tracker = db.query(FailedLoginAttempt).filter(FailedLoginAttempt.email == email).first()
+    if tracker and tracker.locked_until:
+        locked_until = tracker.locked_until
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if locked_until > now:
+            raise HTTPException(
+                status_code=429,
+                detail="Account temporarily locked due to repeated failed login attempts. Try again later.",
+            )
+
+    user = db.query(User).filter(User.email == email).first()
     if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        if not tracker:
+            tracker = FailedLoginAttempt(email=email, attempts=1)
+            db.add(tracker)
+        else:
+            tracker.attempts += 1
+            if tracker.attempts >= MAX_FAILED_LOGINS:
+                tracker.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+        db.commit()
         raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    if tracker:
+        tracker.attempts = 0
+        tracker.locked_until = None
+        db.commit()
 
     token = create_access_token(user.id, user.role, user.email)
     return {"access_token": token, "token_type": "bearer", "user": serialize_user(user)}
+
+
+@router.post("/logout")
+def logout(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Revoke the current JWT token so it cannot be reused after logout."""
+    if credentials:
+        try:
+            payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+            jti = payload.get("jti")
+            if jti and not db.query(RevokedToken).filter(RevokedToken.jti == jti).first():
+                db.add(RevokedToken(jti=jti))
+                db.commit()
+        except jwt.PyJWTError:
+            pass
+    record_audit_log(
+        db, current_user.id, current_user.role, "USER_LOGOUT",
+        "user", str(current_user.id), "JWT token revoked on logout",
+    )
+    return {"status": "logged_out"}
 
 
 @router.get("/me")
@@ -166,6 +228,38 @@ def admin_update_user_role(
         f"Updated role={target.role}, is_active={target.is_active}",
     )
     return serialize_user(target)
+
+
+@router.post("/admin/backup")
+def backup_database(
+    current_user: User = Depends(require_roles([ROLE_ADMIN])),
+    db: Session = Depends(get_db),
+):
+    """Create a safe SQLite backup snapshot (for SQLite deployments)."""
+    if not DATABASE_URL.startswith("sqlite:///"):
+        return {"status": "skipped", "detail": "Automated snapshot managed by PostgreSQL host"}
+
+    src_path = DATABASE_URL.replace("sqlite:///", "", 1)
+    if not os.path.exists(src_path):
+        raise HTTPException(status_code=404, detail="Database file not found")
+
+    os.makedirs("backups", exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    dst_path = os.path.join("backups", f"surakshagrid_{ts}.db")
+
+    src_conn = sqlite3.connect(src_path)
+    dst_conn = sqlite3.connect(dst_path)
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    record_audit_log(
+        db, current_user.id, current_user.role, "DATABASE_BACKUP_CREATED",
+        "database", dst_path, "Admin created SQLite backup snapshot",
+    )
+    return {"status": "ok", "backup_file": dst_path}
 
 
 @router.get("/audit-logs")

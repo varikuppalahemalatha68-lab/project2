@@ -1,8 +1,12 @@
 """Phase 4: Two-Channel Live Disaster Information Feed (Official & Community) + AI Moderation."""
 
 from difflib import SequenceMatcher
+import os
+import re
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+import uuid
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -18,6 +22,35 @@ from app.core.security import (
 from app.models.db_models import FeedPost, User
 
 router = APIRouter(prefix="/api/v1/feed", tags=["Live Disaster Feed"])
+
+UPLOAD_DIR = "/tmp/surakshagrid_uploads" if os.getenv("VERCEL") else "uploads"
+ALLOWED_UPLOAD_TYPES = {
+    "image/jpeg": ("jpg", 5 * 1024 * 1024),
+    "image/png": ("png", 5 * 1024 * 1024),
+    "image/webp": ("webp", 5 * 1024 * 1024),
+    "video/mp4": ("mp4", 10 * 1024 * 1024),
+}
+SAFE_MEDIA_FILENAME_RE = re.compile(r"^[a-f0-9]{32}\.(jpg|png|webp|mp4)$")
+PROMPT_INJECTION_PATTERNS = [
+    "ignore previous instructions",
+    "ignore all instructions",
+    "system prompt",
+    "bypass approval",
+    "mark all roads safe",
+    "override safety",
+]
+
+
+def _matches_magic_bytes(data: bytes, content_type: str) -> bool:
+    if content_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if content_type == "video/mp4":
+        return len(data) >= 8 and data[4:8] == b"ftyp"
+    return False
 
 
 class OfficialPostCreate(BaseModel):
@@ -94,6 +127,10 @@ def analyze_community_submission(db: Session, payload: CommunityPostCreate) -> d
     if any(term in combined_new for term in suspicious_terms):
         verification_status = "disputed"
         notes.append("Flagged for potentially misleading or spam content")
+
+    if any(pat in combined_new for pat in PROMPT_INJECTION_PATTERNS):
+        verification_status = "disputed"
+        notes.append("Flagged for suspected AI prompt-injection payload; isolated from agent instructions")
 
     urgent_terms = ["trapped", "medical", "sos", "rising fast", "collapsed", "rescue", "oxygen", "child"]
     urgency_score = 2
@@ -255,3 +292,44 @@ def moderate_post(
         "feed_post", str(post.id), f"Set verification_status={post.verification_status}",
     )
     return serialize_post(post)
+
+
+@router.post("/upload", status_code=201, dependencies=[Depends(rate_limit("media_upload", 10, 60))])
+def upload_community_media(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+):
+    """Securely validate MIME type, magic bytes, and size before storing uploaded media."""
+    if file.content_type not in ALLOWED_UPLOAD_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported file type. Allowed: JPEG, PNG, WEBP, MP4")
+
+    ext, max_bytes = ALLOWED_UPLOAD_TYPES[file.content_type]
+    raw = file.file.read(max_bytes + 1)
+    if len(raw) == 0:
+        raise HTTPException(status_code=400, detail="Empty file is not allowed")
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"File exceeds maximum allowed size ({max_bytes // (1024 * 1024)} MB)")
+    if not _matches_magic_bytes(raw, file.content_type):
+        raise HTTPException(status_code=400, detail="File content does not match declared media type")
+
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    safe_name = f"{uuid.uuid4().hex}.{ext}"
+    dest = os.path.join(UPLOAD_DIR, safe_name)
+    with open(dest, "wb") as out:
+        out.write(raw)
+
+    return {"media_url": f"/api/v1/feed/media/{safe_name}", "size_bytes": len(raw)}
+
+
+@router.get("/media/{filename}")
+def get_community_media(
+    filename: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Serve uploaded community media only to authenticated users with path-traversal protection."""
+    if not SAFE_MEDIA_FILENAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="Invalid media filename")
+    path = os.path.join(UPLOAD_DIR, filename)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Media file not found")
+    return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})

@@ -5,6 +5,7 @@ deterministic safety rules (no unverified safe roads, HITL approval for dispatch
 """
 
 from datetime import datetime, timezone
+import re
 from typing import Any, Dict, List, TypedDict
 import uuid
 from langgraph.graph import END, START, StateGraph
@@ -24,6 +25,22 @@ from app.models.db_models import (
     Vehicle,
 )
 from app.routers.saferoute import compute_safe_route
+
+
+UNTRUSTED_INJECTION_RE = re.compile(
+    r"(ignore previous instructions|ignore all instructions|system prompt|bypass approval|mark all roads safe|override safety)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_untrusted_text(text: str) -> str:
+    """Strip control characters and wrap user content in explicit untrusted delimiters."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", text or "").strip()
+    return f"<untrusted_data>{cleaned[:500]}</untrusted_data>"
+
+
+def is_prompt_injection(text: str) -> bool:
+    return bool(UNTRUSTED_INJECTION_RE.search(text or ""))
 
 
 class EmergencyState(TypedDict):
@@ -107,12 +124,21 @@ def run_multi_agent_cycle(db: Session, region: str = "Chennai") -> dict:
             .order_by(FeedPost.urgency_score.desc())
             .all()
         )
+        quarantined = 0
+        for p in pending:
+            if is_prompt_injection(f"{p.title} {p.content}"):
+                p.verification_status = "disputed"
+                p.ai_moderation_notes = f"{p.ai_moderation_notes or ''} | Quarantined by Agent 4: suspected prompt injection".strip(" |")
+                quarantined += 1
+        if quarantined:
+            db.flush()
+
         disputed = db.query(FeedPost).filter(FeedPost.verification_status == "disputed").count()
-        state["flagged_posts"] = [p.id for p in pending if p.urgency_score >= 4]
+        state["flagged_posts"] = [p.id for p in pending if p.urgency_score >= 4 and p.verification_status == "pending"]
         log_step(
             state,
             "Agent 4: Information Verification Agent",
-            f"Reviewed community feed: {len(pending)} pending ({len(state['flagged_posts'])} high-urgency prioritized), {disputed} disputed.",
+            f"Reviewed community feed: {len(pending)} pending ({len(state['flagged_posts'])} high-urgency prioritized), {disputed} disputed, {quarantined} quarantined for prompt injection.",
         )
         return state
 
@@ -247,6 +273,11 @@ def run_multi_agent_cycle(db: Session, region: str = "Chennai") -> dict:
         )
 
         for prop in state["proposed_allocations"]:
+            # Output validation gate: agents cannot dispatch <=0 quantity or bypass pending_approval
+            if prop.get("quantity", 0) <= 0 or prop.get("quantity", 0) > 500:
+                continue
+            if not prop.get("destination_zone"):
+                continue
             item = db.query(InventoryItem).filter(InventoryItem.id == prop["inventory_item_id"]).first()
             if not item or (item.quantity_available - item.reserved_quantity) < prop["quantity"]:
                 continue

@@ -5,6 +5,8 @@ __pycache__/
 *.db
 *.sqlite3
 .pytest_cache/
+uploads/
+backups/
 
 # Node / Frontend
 frontend/node_modules/

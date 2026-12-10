@@ -258,10 +258,10 @@ def test_multi_agent_orchestrator_and_hitl_approval(db):
     run_data = run_multi_agent_cycle(db, region="Chennai")
     assert len(run_data["step_logs"]) == 11  # 10 agents + Central Orchestrator
 
-    approvals = list_approvals(status="pending", limit=50, offset=0, db=db)
+    responder = db.query(User).filter(User.email == "responder@demo.in").first()
+    approvals = list_approvals(status="pending", limit=50, offset=0, current_user=responder, db=db)
     assert len(approvals) >= 1
 
-    responder = db.query(User).filter(User.email == "responder@demo.in").first()
     decision = decide_approval(
         approvals[0]["id"],
         ApprovalDecision(decision="approved"),

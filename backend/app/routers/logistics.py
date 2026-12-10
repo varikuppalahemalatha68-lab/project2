@@ -12,6 +12,7 @@ from app.core.security import (
     ROLE_AUTHORITY,
     ROLE_DELIVERY,
     ROLE_RESPONDER,
+    ROLE_SUPPLIER,
     require_roles,
 )
 from app.models.db_models import (
@@ -46,7 +47,10 @@ class DeliveryStatusUpdate(BaseModel):
 
 
 @router.get("/vehicles")
-def list_vehicles(db: Session = Depends(get_db)):
+def list_vehicles(
+    current_user: User = Depends(require_roles([ROLE_DELIVERY, ROLE_RESPONDER, ROLE_AUTHORITY, ROLE_SUPPLIER])),
+    db: Session = Depends(get_db),
+):
     vehicles = db.query(Vehicle).all()
     return [
         {
@@ -87,6 +91,7 @@ def simulate_gps_tick(
 def list_delivery_orders(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(require_roles([ROLE_DELIVERY, ROLE_RESPONDER, ROLE_AUTHORITY, ROLE_SUPPLIER])),
     db: Session = Depends(get_db),
 ):
     orders = (
@@ -213,6 +218,7 @@ def list_approvals(
     status: Optional[str] = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(require_roles([ROLE_RESPONDER, ROLE_AUTHORITY])),
     db: Session = Depends(get_db),
 ):
     q = db.query(ApprovalItem)

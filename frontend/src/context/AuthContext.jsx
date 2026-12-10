@@ -58,8 +58,15 @@ export function AuthProvider({ children }) {
     setUser(updated)
   }
 
-  function logout() {
-    localStorage.removeItem('sg_token')
+  async function logout() {
+    try {
+      await apiRequest('/api/v1/auth/logout', { method: 'POST' })
+    } catch {
+      // Ignore network/expired token errors during logout
+    }
+    if (typeof window !== 'undefined' && window.localStorage?.removeItem) {
+      window.localStorage.removeItem('sg_token')
+    }
     setUser(null)
   }
 

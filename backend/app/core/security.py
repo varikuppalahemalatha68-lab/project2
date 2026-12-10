@@ -1,7 +1,9 @@
-"""JWT authentication, bcrypt password hashing, and Role-Based Access Control (RBAC)."""
+"""JWT authentication, token revocation, bcrypt hashing, password policy, and RBAC."""
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import List, Optional
+import uuid
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -10,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY
 from app.core.database import get_db
-from app.models.db_models import User
+from app.models.db_models import RevokedToken, User
 
 ROLE_PUBLIC = "general_public"
 ROLE_AUTHORITY = "verified_authority"
@@ -31,6 +33,20 @@ ALL_ROLES = [
 security_scheme = HTTPBearer(auto_error=False)
 
 
+def validate_password_strength(password: str) -> None:
+    """Enforce strong password policy: >=8 chars, upper, lower, digit, special char."""
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long")
+    if not re.search(r"[A-Z]", password):
+        raise HTTPException(status_code=400, detail="Password must include at least one uppercase letter")
+    if not re.search(r"[a-z]", password):
+        raise HTTPException(status_code=400, detail="Password must include at least one lowercase letter")
+    if not re.search(r"\d", password):
+        raise HTTPException(status_code=400, detail="Password must include at least one digit")
+    if not re.search(r"[^A-Za-z0-9]", password):
+        raise HTTPException(status_code=400, detail="Password must include at least one special character")
+
+
 def hash_password(password: str) -> str:
     """Hash a plaintext password using bcrypt."""
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
@@ -42,7 +58,7 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def create_access_token(user_id: int, role: str, email: str) -> str:
-    """Create a signed JWT token containing user id, role, issued-at, and expiration."""
+    """Create a signed JWT token containing user id, role, jti, issued-at, and expiration."""
     now = datetime.now(timezone.utc)
     expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     payload = {
@@ -50,6 +66,7 @@ def create_access_token(user_id: int, role: str, email: str) -> str:
         "role": role,
         "email": email,
         "type": "access",
+        "jti": uuid.uuid4().hex,
         "iat": now,
         "exp": expire,
     }
@@ -60,7 +77,7 @@ def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    """Require a valid Bearer JWT and return the active User record."""
+    """Require a valid, non-revoked Bearer JWT and return the active User record."""
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -71,11 +88,19 @@ def get_current_user(
         if payload.get("type") != "access":
             raise ValueError("Invalid token type")
         user_id = int(payload["sub"])
+        jti = payload.get("jti")
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
         )
+
+    if jti and db.query(RevokedToken).filter(RevokedToken.jti == jti).first():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+        )
+
     user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
     if not user:
         raise HTTPException(
@@ -83,23 +108,6 @@ def get_current_user(
             detail="User not found or inactive",
         )
     return user
-
-
-def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
-    db: Session = Depends(get_db),
-) -> Optional[User]:
-    """Return the authenticated User if a valid token is present, otherwise None."""
-    if credentials is None:
-        return None
-    try:
-        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-        if payload.get("type") != "access":
-            return None
-        user_id = int(payload["sub"])
-        return db.query(User).filter(User.id == user_id, User.is_active == True).first()
-    except (jwt.PyJWTError, KeyError, ValueError):
-        return None
 
 
 def require_roles(allowed_roles: List[str]):
